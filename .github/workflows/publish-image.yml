@@ -28,4 +28,4 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/${{ github.repository }}:2.39.5-ffprobe9.0.1
+          tags: ghcr.io/opticoreai/n8n-ag13-image:2.39.5-ffprobe9.0.1
