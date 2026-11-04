@@ -2,19 +2,60 @@ name: Publicar imagem n8n AG-13
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
   packages: write
 
+env:
+  AG13_IMAGE: ghcr.io/opticoreai/n8n-ag13-image:2.46.6-ffprobe9.0.1
+
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+
     steps:
       - name: Baixar repositório
         uses: actions/checkout@v6
+
+      - name: Construir imagem para conferência
+        uses: docker/build-push-action@f2a1d5e99d037542a71f64918e516c093c6f3fc4
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ${{ env.AG13_IMAGE }}
+
+      - name: Conferir versão e ferramentas
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          docker run --rm --network none \
+            --entrypoint /bin/sh "$AG13_IMAGE" -ec '
+              test "$(n8n --version)" = "2.46.6"
+              gm version
+              ffprobe -version
+              ffmpeg -version
+
+              gm convert -size 1529x2048 xc:"#101116" \
+                -bordercolor "#101116" -border 4x0 \
+                -crop 1536x2048+0+0 +repage \
+                -resize 1080x1440 /tmp/ag13-3-4.jpg
+
+              test "$(gm identify -format "%wx%h" \
+                /tmp/ag13-3-4.jpg)" = "1080x1440"
+
+              gm convert -size 1856x2304 xc:"#101116" \
+                -bordercolor "#101116" -border 0x8 \
+                -resize 1080x1350 /tmp/ag13-4-5.png
+
+              test "$(gm identify -format "%wx%h" \
+                /tmp/ag13-4-5.png)" = "1080x1350"
+
+              echo "AG13_MEDIA_TOOLS_OK"
+            '
 
       - name: Entrar no GitHub Container Registry
         uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
@@ -23,9 +64,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Construir e publicar imagem
-        uses: docker/build-push-action@f2a1d5e99d037542a71f64918e516c093c6f3fc4
-        with:
-          context: .
-          push: true
-          tags: ghcr.io/opticoreai/n8n-ag13-image:2.39.5-ffprobe9.0.1
+      - name: Publicar imagem conferida
+        shell: bash
+        run: docker push "$AG13_IMAGE"
