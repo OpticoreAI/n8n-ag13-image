@@ -1,6 +1,6 @@
 FROM mwader/static-ffmpeg:9.0.1 AS ffmpeg
 
-FROM n8nio/n8n:2.39.5
+FROM n8nio/n8n:2.46.6
 
 USER root
 COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
