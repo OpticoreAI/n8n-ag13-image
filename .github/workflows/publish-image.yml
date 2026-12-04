@@ -8,7 +8,7 @@ permissions:
   packages: write
 
 env:
-  AG13_IMAGE: ghcr.io/opticoreai/n8n-ag13-image:2.46.6-ffprobe9.0.1
+  AG13_IMAGE: ghcr.io/opticoreai/n8n-ag13-image:3.4.4-ffprobe9.0.1
 
 jobs:
   build-and-push:
@@ -34,7 +34,7 @@ jobs:
 
           docker run --rm --network none \
             --entrypoint /bin/sh "$AG13_IMAGE" -ec '
-              test "$(n8n --version)" = "2.46.6"
+              test "$(n8n --version)" = "3.4.4"
               gm version
               ffprobe -version
               ffmpeg -version
