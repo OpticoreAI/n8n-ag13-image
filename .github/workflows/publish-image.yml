@@ -2,6 +2,11 @@ name: Publicar imagem n8n AG-13
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - seguranca/cve-2026-143945
+    paths:
+      - Dockerfile
 
 permissions:
   contents: read
@@ -39,6 +44,7 @@ jobs:
               test "$(node --version)" = "v26.15.1"
               echo "NODE_CVE_2026_143945_OK"
               gm version
+              gm version | grep -F "GraphicsMagick 1.3.50"
               ffprobe -version
               ffmpeg -version
               test "$(ffprobe -version | sed -n 1p | cut -d " " -f3)" = "9.0.1"
