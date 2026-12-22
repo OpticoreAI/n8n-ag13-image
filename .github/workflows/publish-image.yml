@@ -8,7 +8,7 @@ permissions:
   packages: write
 
 env:
-  AG13_IMAGE: ghcr.io/opticoreai/n8n-ag13-image:2.46.6-ffprobe9.0.1
+  AG13_IMAGE: ghcr.io/opticoreai/n8n-ag13-image:3.6.8-ffprobe9.0.1-cve-2026-143945
 
 jobs:
   build-and-push:
@@ -34,10 +34,15 @@ jobs:
 
           docker run --rm --network none \
             --entrypoint /bin/sh "$AG13_IMAGE" -ec '
-              test "$(n8n --version)" = "2.46.6"
+              test "$(n8n --version)" = "3.6.8"
+              node --version
+              test "$(node --version)" = "v26.15.1"
+              echo "NODE_CVE_2026_143945_OK"
               gm version
               ffprobe -version
               ffmpeg -version
+              test "$(ffprobe -version | sed -n 1p | cut -d " " -f3)" = "9.0.1"
+              test "$(ffmpeg -version | sed -n 1p | cut -d " " -f3)" = "9.0.1"
 
               gm convert -size 1529x2048 xc:"#101116" \
                 -bordercolor "#101116" -border 4x0 \
