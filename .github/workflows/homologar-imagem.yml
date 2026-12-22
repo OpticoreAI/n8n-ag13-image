@@ -1,0 +1,231 @@
+name: Homologar imagem n8n AG-13
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - seguranca/cve-2026-143945
+    paths:
+      - .github/workflows/homologar-imagem.yml
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  CANDIDATE: ghcr.io/opticoreai/n8n-ag13-image@sha256:ba97c997ef4d4ecfd389c307ec7f3554f307cbd99a697b828a1fce4232473834
+
+jobs:
+  functional-isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Autenticar somente para leitura da imagem
+        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Homologar n8n e PostgreSQL em rede interna
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+
+          NET="ag13-hml-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          PG="$NET-pg"
+          APP="$NET-n8n"
+          CLI="$NET-cli"
+          PGVOL="$NET-pgdata"
+          NVOL="$NET-n8ndata"
+          WORK="$(mktemp -d)"
+          ID="OpticoreHml00001"
+
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            set +e
+            if [ "$rc" -ne 0 ]; then
+              docker logs --tail 100 "$APP" 2>/dev/null
+              docker logs --tail 30 "$PG" 2>/dev/null
+            fi
+            docker rm -f "$CLI" "$APP" "$PG" >/dev/null 2>&1
+            docker volume rm "$NVOL" "$PGVOL" >/dev/null 2>&1
+            docker network rm "$NET" >/dev/null 2>&1
+            rm -rf "$WORK"
+            if docker container inspect "$APP" >/dev/null 2>&1 ||
+               docker container inspect "$PG" >/dev/null 2>&1 ||
+               docker container inspect "$CLI" >/dev/null 2>&1 ||
+               docker volume inspect "$NVOL" >/dev/null 2>&1 ||
+               docker volume inspect "$PGVOL" >/dev/null 2>&1 ||
+               docker network inspect "$NET" >/dev/null 2>&1; then
+              echo "CLEANUP_FAILED"
+              exit 1
+            fi
+            echo "AMBIENTE_TEMPORARIO_REMOVIDO"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+
+          docker pull "$CANDIDATE"
+          docker pull postgres:17
+          docker network create --internal "$NET" >/dev/null
+          docker volume create "$PGVOL" >/dev/null
+          docker volume create "$NVOL" >/dev/null
+          test "$(docker network inspect -f '{{.Internal}}' "$NET")" = true
+
+          DB_PASS="$(openssl rand -hex 32)"
+          KEY="$(openssl rand -hex 32)"
+          printf 'POSTGRES_USER=opticore_hml\nPOSTGRES_DB=opticore_hml\nPOSTGRES_PASSWORD=%s\n' "$DB_PASS" > "$WORK/pg.env"
+          cat > "$WORK/n8n.env" <<EOF
+          DB_TYPE=postgresdb
+          DB_POSTGRESDB_HOST=$PG
+          DB_POSTGRESDB_PORT=5432
+          DB_POSTGRESDB_DATABASE=opticore_hml
+          DB_POSTGRESDB_USER=opticore_hml
+          DB_POSTGRESDB_PASSWORD=$DB_PASS
+          N8N_ENCRYPTION_KEY=$KEY
+          N8N_HOST=localhost
+          N8N_LISTEN_ADDRESS=0.0.0.0
+          N8N_PORT=5678
+          N8N_PROTOCOL=http
+          N8N_SECURE_COOKIE=false
+          N8N_DIAGNOSTICS_ENABLED=false
+          N8N_VERSION_NOTIFICATIONS_ENABLED=false
+          N8N_TEMPLATES_ENABLED=false
+          N8N_LICENSE_AUTO_RENEW_ENABLED=false
+          EXECUTIONS_DATA_SAVE_ON_SUCCESS=all
+          EOF
+          unset DB_PASS KEY
+
+          docker run -d --name "$PG" --network "$NET" \
+            --env-file "$WORK/pg.env" \
+            --mount "type=volume,source=$PGVOL,target=/var/lib/postgresql/data" \
+            postgres:17 >/dev/null
+
+          ready=0
+          for i in $(seq 1 60); do
+            if docker exec "$PG" pg_isready -h 127.0.0.1 -U opticore_hml -d opticore_hml >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          test "$ready" = 1
+          echo "POSTGRES_TEMPORARIO_OK"
+
+          start_app() {
+            docker run -d --name "$APP" --network "$NET" \
+              --env-file "$WORK/n8n.env" \
+              --mount "type=volume,source=$NVOL,target=/home/node/.n8n" \
+              "$CANDIDATE" >/dev/null
+            test -z "$(docker port "$APP")"
+            test -z "$(docker port "$PG")"
+          }
+
+          wait_app() {
+            ready=0
+            for i in $(seq 1 90); do
+              if docker exec "$APP" node -e '
+                (async () => {
+                  for (const p of ["/healthz", "/healthz/readiness"]) {
+                    const r = await fetch("http://127.0.0.1:5678" + p, {signal: AbortSignal.timeout(2000)});
+                    if (r.status !== 200) process.exit(1);
+                  }
+                })().catch(() => process.exit(1));
+              ' >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+              sleep 2
+            done
+            test "$ready" = 1
+            echo "HEALTHZ_E_READINESS_HTTP_200"
+          }
+
+          start_app
+          wait_app
+          echo "N8N_INICIALIZACAO_POSTGRES_OK"
+
+          docker exec "$APP" node -e '
+            (async () => {
+              const password = "HmlA1!" + require("node:crypto").randomBytes(16).toString("hex");
+              const r = await fetch("http://127.0.0.1:5678/rest/owner/setup", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({email:"owner@example.test",firstName:"Opticore",lastName:"Homologacao",password}),
+                signal: AbortSignal.timeout(15000)
+              });
+              if (!r.ok) throw new Error("Owner setup HTTP " + r.status);
+              console.log("OWNER_SINTETICO_OK");
+            })().catch(e => { console.error(e.message); process.exit(1); });
+          '
+
+          cat > "$WORK/workflow.json" <<'JSON'
+          {
+            "id": "OpticoreHml00001",
+            "name": "Opticore HML Synthetic",
+            "active": false,
+            "nodes": [
+              {"id":"a8dbfc60-c834-4f68-8298-aea7af3666ee","name":"Manual Trigger","type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"parameters":{}},
+              {"id":"be3e218a-5735-4078-9a6f-8c85a809df33","name":"Prova","type":"n8n-nodes-base.set","typeVersion":3.4,"position":[240,0],"parameters":{"assignments":{"assignments":[{"id":"f5cf29c0-c5bc-40b4-b78b-4a6cb3bb7e79","name":"proof","value":"OPTICORE_HML_SYNTHETIC_OK","type":"string"}]},"options":{}}}
+            ],
+            "connections":{"Manual Trigger":{"main":[[{"node":"Prova","type":"main","index":0}]]}},
+            "settings":{"executionOrder":"v1"}
+          }
+          JSON
+          chmod 644 "$WORK/workflow.json"
+
+          # Server and server CLI never run concurrently against this test database.
+          docker stop -t 30 "$APP" >/dev/null
+          docker rm "$APP" >/dev/null
+
+          run_cli() {
+            timeout 120 docker run --rm --name "$CLI" --network "$NET" \
+              --env-file "$WORK/n8n.env" \
+              --mount "type=volume,source=$NVOL,target=/home/node/.n8n" \
+              --mount "type=bind,source=$WORK/workflow.json,target=/tmp/workflow.json,readonly" \
+              "$CANDIDATE" "$@"
+          }
+
+          run_cli import:workflow --input=/tmp/workflow.json
+          test "$(docker exec "$PG" psql -U opticore_hml -d opticore_hml -Atqc "SELECT count(*) FROM workflow_entity WHERE id='$ID';")" = 1
+          echo "WORKFLOW_SINTETICO_IMPORTADO_OK"
+
+          execute_and_assert() {
+            run_cli execute --id="$ID" --rawOutput > "$WORK/result.json"
+            python3 - "$WORK/result.json" <<'PY'
+          import json, sys
+          raw = open(sys.argv[1], encoding='utf-8').read()
+          decoder = json.JSONDecoder()
+          for i, ch in enumerate(raw):
+              if ch != '{' or (i and raw[i-1] != '\n'):
+                  continue
+              try:
+                  data, _ = decoder.raw_decode(raw[i:])
+                  result = data['data']['resultData']
+                  assert not result.get('error')
+                  items = result['runData']['Prova'][0]['data']['main'][0]
+              except (ValueError, KeyError, TypeError, IndexError, AssertionError):
+                  continue
+              assert items[0]['json']['proof'] == 'OPTICORE_HML_SYNTHETIC_OK'
+              print('WORKFLOW_SINTETICO_EXECUCAO_OK')
+              break
+          else:
+              raise SystemExit('Resultado esperado do ultimo no nao encontrado')
+          PY
+          }
+
+          execute_and_assert
+
+          # Recreate the server using the same persisted PostgreSQL and n8n volumes.
+          start_app
+          wait_app
+          test "$(docker exec "$PG" psql -U opticore_hml -d opticore_hml -Atqc "SELECT count(*) FROM workflow_entity WHERE id='$ID';")" = 1
+          echo "WORKFLOW_PERSISTIU_APOS_RECRIACAO"
+
+          docker stop -t 30 "$APP" >/dev/null
+          docker rm "$APP" >/dev/null
+          execute_and_assert
+          echo "HOMOLOGACAO_FUNCIONAL_ISOLADA_OK"
